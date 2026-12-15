@@ -1,0 +1,20 @@
+{
+  "epsilon_true": 0.1,
+  "ptt_fit": {
+    "modulus": 0.9999980330467224,
+    "relaxation": 1.0000003576278687,
+    "epsilon": 0.09999963641166687
+  },
+  "max_known_law_relative_error": 4.399483961224844e-06,
+  "train_relative_errors": {
+    "ptt": 1.5144082753707011e-06,
+    "neural": 0.025529483288593845,
+    "neural_correction": 0.10974163636691733
+  },
+  "test_relative_errors": {
+    "ptt": 1.705642681456403e-06,
+    "neural": 0.07757743962493836,
+    "neural_correction": 0.14238874659749085
+  },
+  "known_law_pass": true
+}
