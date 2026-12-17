@@ -27,25 +27,25 @@ Start with Figure 4(b), the double reversal. Search for `test_double_reversal_3`
 in the saved data. The upper graph is the motion we impose. The lower graph is
 the stress we want to predict.
 
-1. **Set the flow.** In [protocols.py](viscoelastic/protocols.py),
+1. **Set the flow.** In [protocols.py](code/protocols.py),
    `expanded_protocols` sets the rates and `gradient` gives the velocity
    gradient `K` at any time. Here `K[0, 1]` is the shear rate. It starts at
    −2.65, changes to +2.65 at time 2 and returns to −2.65 at time 6.
    We prescribe this motion, so we only solve for how the stress changes in time.
-2. **Find the reference stress.** In [reference.py](viscoelastic/reference.py),
+2. **Find the reference stress.** In [reference.py](code/reference.py),
    `fene_step` updates 16,384 three-dimensional spring vectors. The flow
    stretches and rotates each spring, its tension pulls it back, and Brownian
    motion adds a random displacement. `kramers_stress` averages the spring
    contributions. For shear, each contribution is proportional to the product
    of the spring's x and y components, weighted by its tension factor.
-3. **Fit on other flows.** [experiment.py](viscoelastic/experiment.py) prepares
-   the nine training histories. In [fitting.py](viscoelastic/fitting.py),
+3. **Fit on other flows.** [experiment.py](code/experiment.py) prepares
+   the nine training histories. In [fitting.py](code/fitting.py),
    `_loss` compares the predicted and simulated stress along each history.
    Adam changes the parameters to reduce this error. `fit_early` keeps the
    network weights with the smallest error on eight validation flows.
-   In [expanded.py](viscoelastic/expanded.py), `choose_width` uses those
+   In [expanded.py](code/expanded.py), `choose_width` uses those
    validation scores to select the width before testing.
-4. **Predict the reversal.** In [models.py](viscoelastic/models.py), `_rhs`
+4. **Predict the reversal.** In [models.py](code/models.py), `_rhs`
    gives the rate of change of stress for the neural model. The network in
    `neural_correction` takes five scalar quantities calculated from the current
    stress and deformation rate. Its five outputs set the coefficients of the
@@ -53,7 +53,7 @@ the stress we want to predict.
    to take one step and passes the new stress to the next step. At time 2 the
    shear rate changes, but the stress carries over. The solver never reads the
    simulated test stresses to make the next prediction.
-5. **Compare the two curves.** [evaluation.py](viscoelastic/evaluation.py)
+5. **Compare the two curves.** [evaluation.py](code/evaluation.py)
    measures the error over the whole stress tensor and all 49 saved times.
    For this flow the neural error is 2.18% and the FENE-P error is 3.82%.
    The `memory` function in [final_figures.py](analysis/final_figures.py)
@@ -307,30 +307,33 @@ the paper refers to the original run.
 
 ## Code files
 
-The files under `viscoelastic/` run the experiments. The files under
+The files under `code/` run the experiments. The files under
 `analysis/` read the saved results and produce the figures and tables.
 
 | File | Purpose |
 | --- | --- |
 | [`reproduce.py`](reproduce.py) | Reads the data and runs the calculations and plotting for the paper. |
 | [`submit_expanded.sh`](submit_expanded.sh) | Submits the four stages to Slurm. |
-| [`viscoelastic/protocols.py`](viscoelastic/protocols.py) | Defines the flow histories, velocity gradients and times of rate changes. |
-| [`viscoelastic/reference.py`](viscoelastic/reference.py) | Simulates Brownian motion of FENE springs and computes stress. Also solves the known PTT equation. |
-| [`viscoelastic/convergence.py`](viscoelastic/convergence.py) | Repeats the strongest extension with half the time step using the same Brownian path. |
-| [`viscoelastic/models.py`](viscoelastic/models.py) | Defines the four equations. FENE-P evolves the average spring configuration tensor. The other three evolve stress directly. |
-| [`viscoelastic/fitting.py`](viscoelastic/fitting.py) | Updates parameters with Adam, refines the conventional models with L-BFGS-B and stops neural training using validation error. |
-| [`viscoelastic/experiment.py`](viscoelastic/experiment.py) | Selects the training flows, adds noise for the noisy case and prepares the gradients for the time steps. |
-| [`viscoelastic/verify_ptt.py`](viscoelastic/verify_ptt.py) | Checks whether the solver and the fitted models can reproduce a known PTT equation. Writes `verification.json`. |
-| [`viscoelastic/evaluation.py`](viscoelastic/evaluation.py) | Measures stress errors, checks long runs and finds similar stresses reached under different histories. |
-| [`viscoelastic/expanded.py`](viscoelastic/expanded.py) | Sets the study parameters, fits each model and saves the width choice before testing. |
-| [`viscoelastic/expanded_results.py`](viscoelastic/expanded_results.py) | Runs the test flows and collects the results in a ZIP. |
-| [`viscoelastic/expanded_stats.py`](viscoelastic/expanded_stats.py) | Averages errors over flows, initial weights and data seeds. Computes paired differences. |
+| [`code/protocols.py`](code/protocols.py) | Defines the flow histories, velocity gradients and times of rate changes. |
+| [`code/reference.py`](code/reference.py) | Simulates Brownian motion of FENE springs and computes stress. Also solves the known PTT equation. |
+| [`code/convergence.py`](code/convergence.py) | Repeats the strongest extension with half the time step using the same Brownian path. |
+| [`code/models.py`](code/models.py) | Defines the four equations. FENE-P evolves the average spring configuration tensor. The other three evolve stress directly. |
+| [`code/fitting.py`](code/fitting.py) | Updates parameters with Adam, refines the conventional models with L-BFGS-B and stops neural training using validation error. |
+| [`code/experiment.py`](code/experiment.py) | Selects the training flows, adds noise for the noisy case and prepares the gradients for the time steps. |
+| [`code/verify_ptt.py`](code/verify_ptt.py) | Checks whether the solver and the fitted models can reproduce a known PTT equation. Writes `verification.json`. |
+| [`code/evaluation.py`](code/evaluation.py) | Measures stress errors, checks long runs and finds similar stresses reached under different histories. |
+| [`code/expanded.py`](code/expanded.py) | Sets the study parameters, fits each model and saves the width choice before testing. |
+| [`code/expanded_results.py`](code/expanded_results.py) | Runs the test flows and collects the results in a ZIP. |
+| [`code/expanded_stats.py`](code/expanded_stats.py) | Averages errors over flows, initial weights and data seeds. Computes paired differences. |
 | [`analysis/expanded_summary.py`](analysis/expanded_summary.py) | Reads stress arrays, checks the errors and repeats the average with one flow omitted. |
 | [`analysis/tables.py`](analysis/tables.py) | Calculates Tables 1 to 5 and the quantities used in the discussion. |
 | [`analysis/flow_geometry.py`](analysis/flow_geometry.py) | Draws Figure 1. |
 | [`analysis/final_figures.py`](analysis/final_figures.py) | Draws Figures 2 to 5. |
 
-The two `__init__.py` files mark the Python packages. The checks in
+[`viscoelastic.py`](viscoelastic.py) lets Python find the modules in `code/`
+under the name `viscoelastic`. This keeps the cluster commands unchanged
+and avoids a conflict with the `code` module in Python’s standard library.
+The checks in
 [`tests/`](tests/) are separate from the calculations.
 
 | Test file | What is checked |
