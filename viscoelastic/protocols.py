@@ -16,19 +16,17 @@ class Protocol:
     duration: float = 12.0
 
     def __post_init__(self):
-        if not self.name or self.split not in ("train", "val", "test"):
-            raise ValueError("A protocol needs a name and a train/val/test split.")
         if self.kind not in ("startup", "oscillatory", "reversal", "extension", "cessation",
                              "double_reversal", "ramp", "shear_extension", "random"):
             raise ValueError(f"Unknown protocol kind: {self.kind}")
-        if not np.isfinite([self.amplitude, self.frequency, self.duration]).all():
-            raise ValueError("Flow parameters must be finite.")
+        if self.split not in ("train", "val", "test"):
+            raise ValueError(f"Unknown flow split {self.split}")
         if self.duration <= 0 or (self.kind == "oscillatory" and self.frequency <= 0):
             raise ValueError("Duration and oscillation frequency must be positive.")
 
 
 def default_protocols(duration=12.0):
-    """Training and held-out flows. Amplitudes are rates; frequency is in rad/time."""
+    """Flows for the PTT check. The FENE study uses the same nine training flows."""
     return [
         Protocol("shear_low", "train", "startup", 0.5, duration=duration),
         Protocol("shear_mid", "train", "startup", 1.5, duration=duration),
@@ -45,11 +43,7 @@ def default_protocols(duration=12.0):
 
 
 def expanded_protocols(duration=8.):
-    """Original training set, then one validation and three new tests per family.
-
-    Each row lists the validation case first. The four earlier test cases are
-    deliberately excluded. Only oscillatory shear has a nonzero frequency.
-    """
+    """Keep the original training set. Each row below gives one validation case and three tests."""
     families = {
         "startup": (1.8, 0.85, 2.25, 2.8),
         "oscillatory": ((1.6, 1.7), (1.25, 0.75), (2.4, 1.35), (2.8, 2.4)),
@@ -117,38 +111,35 @@ def protocol_description(protocol):
 def gradient(protocol, time):
     """K_ij = du_i/dx_j. The new rate applies at the instant of each switch."""
     time = np.asarray(time, dtype=np.float64)
-    matrix = np.zeros(time.shape + (3, 3))
-    if protocol.kind == "extension":
-        matrix[..., 0, 0] = protocol.amplitude
-        matrix[..., 1, 1] = -protocol.amplitude
-    elif protocol.kind == "oscillatory":
-        matrix[..., 0, 1] = protocol.amplitude * np.cos(protocol.frequency * time)
-    elif protocol.kind == "reversal":
-        matrix[..., 0, 1] = np.where(time < protocol.duration / 2,
-                                      protocol.amplitude, -protocol.amplitude)
-    elif protocol.kind == "cessation":
-        matrix[..., 0, 1] = np.where(time < protocol.duration / 2, protocol.amplitude, 0.)
-    elif protocol.kind == "double_reversal":
+    kind, amplitude = protocol.kind, protocol.amplitude
+    shear, extension = amplitude, 0
+    if kind == "extension":
+        shear, extension = 0.0, amplitude
+    elif kind == "oscillatory":
+        shear = amplitude * np.cos(protocol.frequency * time)
+    elif kind in ("reversal", "cessation"):
+        after = -amplitude if kind == "reversal" else 0.0
+        shear = np.where(time < protocol.duration / 2, amplitude, after)
+    elif kind == "double_reversal":
         first, second = switch_times(protocol)
-        matrix[..., 0, 1] = np.where((time >= first) & (time < second),
-                                      -protocol.amplitude, protocol.amplitude)
-    elif protocol.kind == "ramp":
-        matrix[..., 0, 1] = protocol.amplitude * np.clip(time / protocol.duration, 0., 1.)
-    elif protocol.kind in ("shear_extension", "random"):
-        if protocol.kind == "random":
-            index = np.searchsorted(switch_times(protocol), time, side="right")
-            rates = _random_rates(protocol)[index]
-            shear, extension = rates[..., 0], rates[..., 1]
-        else:
-            before = time < protocol.duration / 2
-            shear = np.where(before, protocol.amplitude, 0.)
-            extension = np.where(before, 0., abs(protocol.amplitude) / 5)
-        matrix[..., 0, 1] = shear
-        matrix[..., 0, 0] = extension
-        matrix[..., 1, 1] = -extension
-    else:
-        matrix[..., 0, 1] = protocol.amplitude
-    return matrix
+        shear = np.where((time >= first) & (time < second), -amplitude, amplitude)
+    elif kind == "ramp":
+        shear = amplitude * np.clip(time / protocol.duration, 0., 1.)
+    elif kind == "shear_extension":
+        before = time < protocol.duration / 2
+        shear = np.where(before, amplitude, 0.)
+        extension = np.where(before, 0., abs(amplitude) / 5)
+    elif kind == "random":
+        index = np.searchsorted(switch_times(protocol), time, side="right")
+        rates = _random_rates(protocol)[index]
+        shear, extension = rates[..., 0], rates[..., 1]
+
+    # u_x = extension * x + shear * y, u_y = -extension * y.
+    k = np.zeros(time.shape + (3, 3))
+    k[..., 0, 1] = shear
+    k[..., 0, 0] = extension
+    k[..., 1, 1] = -extension
+    return k
 
 
 def stage_gradients(protocol, t, substeps=1):
@@ -159,23 +150,19 @@ def stage_gradients(protocol, t, substeps=1):
     array extends the original protocol, preserving its specified switch time.
     """
     t = np.asarray(t, dtype=np.float64)
-    if t.ndim != 1 or len(t) < 2 or not np.isfinite(t).all() or np.any(np.diff(t) <= 0):
-        raise ValueError("Expected at least two strictly increasing finite observation times.")
-    if not isinstance(substeps, (int, np.integer)) or substeps < 1:
-        raise ValueError("substeps must be a positive integer.")
+    if substeps < 1 or len(t) < 2 or not np.all(np.diff(t) > 0):
+        raise ValueError("Use increasing sample times and at least one integration step per interval.")
     edges = np.linspace(t[:-1], t[1:], substeps + 1, axis=1)
     left, right = edges[:, :-1], edges[:, 1:]
     mid = (left + right) / 2
-    stages = np.stack((left, mid, right), axis=-1)
     switches = switch_times(protocol)
     for switch in switches:
         tolerance = 16 * np.finfo(float).eps * max(1., abs(switch))
         if np.any((left < switch - tolerance) & (right > switch + tolerance)):
-            if protocol.kind == "reversal":
-                raise ValueError("The shear reversal must be an integration substep boundary.")
             raise ValueError(f"{protocol.name} needs an integration substep boundary at t={switch:g}.")
     if switches:
-        # Each discontinuous protocol is constant inside a substep. Evaluating
-        # at its midpoint takes the correct one-sided value at both endpoints.
-        stages = np.broadcast_to(mid[..., None], stages.shape)
+        # A constant segment's midpoint gives the correct rate on its side of each jump.
+        stages = np.broadcast_to(mid[..., None], mid.shape + (3,))
+    else:
+        stages = np.stack((left, mid, right), axis=-1)
     return gradient(protocol, stages)

@@ -15,4 +15,4 @@ slurm-*.out
 *.synctex.gz
 *.fls
 *.fdb_latexmk
-report/main.pdf
+latex/main.pdf

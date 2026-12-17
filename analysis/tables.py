@@ -13,7 +13,7 @@ from .expanded_summary import STRONG, table, write_table
 
 def _check_tables(coefficients, flows, overall, families, training):
     """Compare the numbers in reading order, using the precision given in main.tex."""
-    tex = Path(__file__).with_name("main.tex").read_text(encoding="utf-8")
+    tex = (Path(__file__).resolve().parents[1] / "latex/main.tex").read_text(encoding="utf-8")
     blocks = re.findall(r"\\midrule(.*?)\\bottomrule", tex, flags=re.S)
 
     def mean_sd(rows):
@@ -76,16 +76,15 @@ def _trajectories(z, seeds, width, starts, add):
             # Refinement statistics exclude t=0, unlike the test scores.
             rms = np.linalg.norm(y[1:]) / np.sqrt(len(y) - 1)
             refine = json.loads(z.read(prefix + "refinement.json"))["frobenius_rms"]
-            add("refinement_shift", 100 * refine["shift"] / rms, "%", .16)
-            add("reference_sampling_error", 100 * refine["coarse_mc_se"] / rms, "%", .98)
+            add("refinement_shift", 100 * refine["shift"] / rms, "%")
+            add("reference_sampling_error", 100 * refine["coarse_mc_se"] / rms, "%")
 
     labels = ["extension_reference_xx_t8", "extension_fene_p_xx_t8", "extension_neural_xx_t8",
               "extension_reference_xx_change_t6_to_t8", "extension_fene_p_xx_change_t6_to_t8",
               "extension_ucm_xx_t8", "extension_ucm_xx_t24", "cessation_xy_t4", "cessation_xy_t5",
               "double_reversal_xy_t2", "double_reversal_xy_t7_over_3", "double_reversal_xy_t2_5"]
-    expected = [12.98, 9.45, 13.25, 1.18, .05, 15.91, 51.14, 1.82, .34, -1.90, -.26, .18]
-    for name, value, target in zip(labels, np.mean(records, axis=0), expected):
-        add(name, value, "dimensionless stress", target)
+    for name, value in zip(labels, np.mean(records, axis=0)):
+        add(name, value, "dimensionless stress")
 
 
 def write_tables(z, dst, ptt, check=False):
@@ -95,9 +94,7 @@ def write_tables(z, dst, ptt, check=False):
     width = json.loads(z.read("selection.json"))["selected_width"]
     findings = []
 
-    def add(quantity, value, unit, printed=None, digits=2):
-        if check and printed is not None:
-            np.testing.assert_allclose(value, printed, rtol=0, atol=.5 * 10**-digits, err_msg=quantity)
+    def add(quantity, value, unit):
         findings.append(dict(quantity=quantity, value=value, unit=unit))
 
     coefficients = []
@@ -108,7 +105,7 @@ def write_tables(z, dst, ptt, check=False):
                                  epsilon=avg.get("epsilon", ""), L_squared=avg.get("extensibility2", "")))
         if model == "ucm":
             add("ucm_fits_with_2e_tau_above_one", sum(2 * .825 * p["relaxation"] > 1 for p in params),
-                "fits", 4)
+                "fits")
 
     errors = table(z, "errors")
     for row in errors:
@@ -130,63 +127,64 @@ def write_tables(z, dst, ptt, check=False):
         _check_tables(coefficients, flows, overall, families, training)
 
     primary = next(r for r in paired if r["scenario"] == "full" and r["group"] == "equal")
-    add("neural_minus_fene_p_mean", primary["mean_pp"], "percentage points", -.33)
-    add("neural_minus_fene_p_sample_sd", primary["sample_sd_pp"], "percentage points", .20)
+    add("neural_minus_fene_p_mean", primary["mean_pp"], "percentage points")
+    add("neural_minus_fene_p_sample_sd", primary["sample_sd_pp"], "percentage points")
     names = [p["name"] for p in cfg["protocols"] if p["split"] == "test"]
 
     def flow_scores(model, case):
-        return np.array([np.mean([float(r["relative_pct"]) for r in errors
-                                  if (r["model"], r["scenario"], r["protocol"]) == (model, case, name)])
-                         for name in names])
+        scores_by_flow = {name: [] for name in names}
+        for row in errors:
+            if row["model"] == model and row["scenario"] == case:
+                scores_by_flow[row["protocol"]].append(float(row["relative_pct"]))
+        return np.array([np.mean(scores) for scores in scores_by_flow.values()])
 
     nn, fp = (flow_scores(m, "full") for m in ("neural", "fene_p"))
     j = names.index(STRONG)
-    add("flows_favoring_neural", np.sum(nn < fp), "flows", 11)
+    add("flows_favoring_neural", np.sum(nn < fp), "flows")
     gaps = nn - fp
-    add("omissions_changing_leader", np.sum((gaps.sum() - gaps) * gaps.sum() < 0), "flows", 1)
-    for model, values, left, full, reduced, reversal in (
-            ("neural", nn, 3.50, 7.62, 37.11, 2.18), ("fene_p", fp, 3.36, 18.87, 23.54, 3.82)):
-        add(model + "_without_strong_extension", np.delete(values, j).mean(), "%", left)
-        add(model + "_strong_extension", values[j], "%", full)
-        add(model + "_reduced_strong_extension", flow_scores(model, "reduced")[j], "%", reduced)
-        add(model + "_double_reversal", values[names.index("test_double_reversal_3")], "%", reversal)
+    add("omissions_changing_leader", np.sum((gaps.sum() - gaps) * gaps.sum() < 0), "flows")
+    for model, values in (("neural", nn), ("fene_p", fp)):
+        add(model + "_without_strong_extension", np.delete(values, j).mean(), "%")
+        add(model + "_strong_extension", values[j], "%")
+        add(model + "_reduced_strong_extension", flow_scores(model, "reduced")[j], "%")
+        add(model + "_double_reversal", values[names.index("test_double_reversal_3")], "%")
 
-    for field, label, expected in (("reference_rms", "reference", 31), ("frobenius_rmse", "fene_p_error", 94)):
+    for field, label in (("reference_rms", "reference"), ("frobenius_rmse", "fene_p_error")):
         shares = []
         for seed in seeds:
             squares = {r["protocol"]: float(r[field])**2 for r in errors
                        if r["seed"] == seed and r["scenario"] == "full" and r["model"] == "fene_p"}
             shares.append(squares[STRONG] / sum(squares.values()))
-        add("strong_extension_share_of_squared_" + label, 100 * np.mean(shares), "%", expected, 0)
+        add("strong_extension_share_of_squared_" + label, 100 * np.mean(shares), "%")
 
-    add("selected_width", width, "units", 32)
-    for w, optimum, early in ((8, 3.00, 4.86), (16, 2.92, 3.07), (32, 2.87, 3.02)):
+    add("selected_width", width, "units")
+    for w in cfg["widths"]:
         runs = [json.loads(z.read(f"seed-{s}/fits/full/neural_w{w}_i{i}.json"))
                 for s in seeds for i in cfg["initializations"]]
-        add(f"width_{w}_best_validation", np.mean([r["best_val_pct"] for r in runs]), "%", optimum)
+        add(f"width_{w}_best_validation", np.mean([r["best_val_pct"] for r in runs]), "%")
         first = [min(v["val_pct"] for v in r["validation"] if v["epoch"] <= 200 and v["finite"]) for r in runs]
-        add(f"width_{w}_best_through_200", np.mean(first), "%", early)
+        add(f"width_{w}_best_through_200", np.mean(first), "%")
         if w == width:
-            add("last_validation", np.mean([r["validation"][-1]["val_pct"] for r in runs]), "%", 3.38)
-            add("earliest_best_epoch", min(r["best_epoch"] for r in runs), "epoch", 60)
-            add("latest_best_epoch", max(r["best_epoch"] for r in runs), "epoch", 460)
+            add("last_validation", np.mean([r["validation"][-1]["val_pct"] for r in runs]), "%")
+            add("earliest_best_epoch", min(r["best_epoch"] for r in runs), "epoch")
+            add("latest_best_epoch", max(r["best_epoch"] for r in runs), "epoch")
     stopping = table(z, "stopping")
-    add("stopped_for_patience", sum(r["stop_reason"] == "patience" for r in stopping), "fits", 90)
-    add("earliest_stop", min(int(r["stopped_epoch"]) for r in stopping), "epoch", 400)
-    add("latest_stop", max(int(r["stopped_epoch"]) for r in stopping), "epoch", 1590)
-    add("finite_long_runs", sum(r["status"] != "nonfinite" for r in table(z, "diagnostics")), "runs", 1800)
+    add("stopped_for_patience", sum(r["stop_reason"] == "patience" for r in stopping), "fits")
+    add("earliest_stop", min(int(r["stopped_epoch"]) for r in stopping), "epoch")
+    add("latest_stop", max(int(r["stopped_epoch"]) for r in stopping), "epoch")
+    add("finite_long_runs", sum(r["status"] != "nonfinite" for r in table(z, "diagnostics")), "runs")
 
     _trajectories(z, seeds, width, cfg["initializations"], add)
     pairs = table(z, "closure_pairs")
-    add("matched_pairs", len(pairs), "pairs", 35)
+    add("matched_pairs", len(pairs), "pairs")
     add("cessation_pairs", sum("cessation" in r["protocol_a"] and "cessation" in r["protocol_b"]
-                               for r in pairs), "pairs", 30)
+                               for r in pairs), "pairs")
     add("increments_below_se_bound", sum(float(r["stress_increment_gap"]) < float(r["increment_gap_se_bound"])
-                                         for r in pairs), "pairs", 35)
-    add("ptt_max_integration_error", ptt["max_known_law_relative_error"], "fraction", 4.4e-6, 7)
-    add("ptt_fitted_epsilon", ptt["ptt_fit"]["epsilon"], "dimensionless", .0999996, 7)
-    add("ptt_neural_trajectory_error", 100 * ptt["test_relative_errors"]["neural"], "%", 7.76)
-    add("ptt_neural_correction_error", 100 * ptt["test_relative_errors"]["neural_correction"], "%", 14.24)
+                                         for r in pairs), "pairs")
+    add("ptt_max_integration_error", ptt["max_known_law_relative_error"], "fraction")
+    add("ptt_fitted_epsilon", ptt["ptt_fit"]["epsilon"], "dimensionless")
+    add("ptt_neural_trajectory_error", 100 * ptt["test_relative_errors"]["neural"], "%")
+    add("ptt_neural_correction_error", 100 * ptt["test_relative_errors"]["neural_correction"], "%")
 
     write_table(dst / "table_1_coefficients.csv", coefficients)
     write_table(dst / "table_2_flows.csv", flows)

@@ -7,24 +7,29 @@ import jax.numpy as jnp
 import numpy as np
 from scipy.optimize import minimize
 
+from .experiment import validate_stopping
 from .models import init_params, predict
+
+
+def _squared_norm(tensors):
+    return sum(jnp.sum(x * x) for x in tensors.values())
 
 
 def _loss(params, model, gradients, dt, targets, l2):
     predicted = predict(model, params, gradients, dt)
+    # All rollouts start at equilibrium. Fit the subsequent observations.
     residual = predicted[:, 1:] - targets[:, 1:]
-    # Frobenius norm sums over tensor entries, then averages over paths and times.
+    # Sum squared errors over tensor entries and average over flows and times.
     trajectory_loss = jnp.mean(jnp.sum(residual * residual, axis=(-2, -1)))
     if model == "neural":
-        squared_norm = sum(jnp.sum(value * value) for value in params.values())
-        return trajectory_loss + l2 * squared_norm
+        return trajectory_loss + l2 * _squared_norm(params)
     return trajectory_loss
 
 
 @partial(jax.jit, static_argnames=("model",))
 def _evaluate(params, model, gradients, dt, targets, l2):
     loss, gradient = jax.value_and_grad(_loss)(params, model, gradients, dt, targets, l2)
-    gradient_norm = jnp.sqrt(sum(jnp.sum(g * g) for g in gradient.values()))
+    gradient_norm = jnp.sqrt(_squared_norm(gradient))
     # Check the derivatives as well as the forward path before accepting a trial.
     valid = jnp.isfinite(loss) & jnp.isfinite(gradient_norm)
     return loss, gradient, valid
@@ -35,7 +40,8 @@ def _adam_direction(gradient, m, v, iteration):
     directions = {}
     first = {}
     second = {}
-    gradient_norm = jnp.sqrt(sum(jnp.sum(g * g) for g in gradient.values()))
+    # Clip the full gradient before updating Adam's first and second moments.
+    gradient_norm = jnp.sqrt(_squared_norm(gradient))
     scale = jnp.maximum(1, gradient_norm / 10)
     for key, raw_grad in gradient.items():
         grad = raw_grad / scale
@@ -59,6 +65,7 @@ def _polish_baseline(best_params, best_loss, args):
 
     def objective(x):
         nonlocal best_params, best_loss
+        # SciPy varies a vector. The model expects log coefficients by name.
         trial = {key: jnp.asarray(value, dtype=best_params[key].dtype) for key, value in zip(keys, x)}
         value, gradient, valid = _evaluate(trial, *args)
         if not bool(valid):
@@ -76,9 +83,9 @@ def _polish_baseline(best_params, best_loss, args):
 def _batch(gradients, targets, split):
     gradients = np.asarray(gradients)
     targets = np.asarray(targets)
-    if gradients.ndim != 6 or gradients.shape[3:] != (3, 3, 3) or min(gradients.shape[:3]) < 1:
-        raise ValueError("gradients must have shape (M, N, nsub, 3, 3, 3)")
-    if targets.shape != (gradients.shape[0], gradients.shape[1] + 1, 3, 3):
+    # predict checks the RK stage axes. Here we match targets to flows and time intervals.
+    if (targets.ndim != 4 or targets.shape[2:] != (3, 3)
+            or gradients.shape[:2] != (targets.shape[0], targets.shape[1] - 1)):
         raise ValueError("targets must have shape (M, N+1, 3, 3) matching gradients")
     if not (np.isfinite(targets).all() and np.isfinite(gradients).all()):
         raise ValueError(f"{split} targets and gradients must be finite")
@@ -95,8 +102,6 @@ def _training_args(model, gradients, dt, targets, l2):
 def _adam(args, epochs, learning_rate, seed, width):
     """Yield the initial state and each accepted update with its training loss."""
     model, _, dt, _, _ = args
-    if epochs < 1 or int(epochs) != epochs:
-        raise ValueError("epochs must be a positive integer")
     if not np.isfinite(dt) or dt <= 0 or not np.isfinite(learning_rate) or learning_rate <= 0:
         raise ValueError("dt and learning_rate must be finite and positive")
     params = init_params(model, seed=seed, width=width)
@@ -110,6 +115,7 @@ def _adam(args, epochs, learning_rate, seed, width):
     step_size = learning_rate
     for iteration in range(1, int(epochs) + 1):
         direction, next_m, next_v = _adam_direction(gradient, m, v, iteration)
+        # Retry a failed rollout at a smaller step before advancing Adam's moments.
         for _ in range(16):
             trial = _propose(params, direction, step_size)
             loss, next_gradient, valid = _evaluate(trial, *args)
@@ -120,7 +126,8 @@ def _adam(args, epochs, learning_rate, seed, width):
             raise FloatingPointError(f"{model}: Adam step {iteration} repeatedly produced a "
                                      "nonfinite trajectory or gradient. Increase RK substeps "
                                      "or reduce the learning rate.")
-        params, m, v, gradient = trial, next_m, next_v, next_gradient
+        m, v = next_m, next_v
+        params, gradient = trial, next_gradient
         yield params, float(loss)
 
 
@@ -136,6 +143,8 @@ def fit_model(model, gradients, dt, targets, *, epochs=200, learning_rate=0.003,
     Adam iterate. History contains the initial loss, one loss per Adam epoch,
     and the best refined loss when conventional parameter polishing is enabled.
     """
+    if epochs < 1 or int(epochs) != epochs:
+        raise ValueError("epochs must be a positive integer")
     args = _training_args(model, gradients, dt, targets, l2)
     history = []
     best_loss = np.inf
@@ -150,6 +159,7 @@ def fit_model(model, gradients, dt, targets, *, epochs=200, learning_rate=0.003,
 
 
 def _flow_norms(stress):
+    """One Frobenius norm per flow, over all times and tensor components."""
     return np.hypot.reduce(stress.reshape(len(stress), -1), axis=1)
 
 
@@ -173,13 +183,7 @@ def fit_early(train_gradients, dt, targets, val_gradients, val_targets, *,
     meaningful gain resets patience. Count stale checks only after min_epochs.
     Nonfinite predictions count as stale and appear as null scores in JSON.
     """
-    for name, value in (("max_epochs", max_epochs), ("min_epochs", min_epochs),
-                        ("check_every", check_every), ("patience", patience)):
-        lower = 0 if name == "min_epochs" else 1
-        if not isinstance(value, (int, np.integer)) or isinstance(value, bool) or value < lower:
-            raise ValueError(f"{name} must be an integer >= {lower}")
-    if not np.isfinite(min_delta) or min_delta < 0:
-        raise ValueError("min_delta must be finite and nonnegative")
+    validate_stopping(max_epochs, min_epochs, check_every, patience, min_delta)
     args = _training_args("neural", train_gradients, dt, targets, l2)
     val_gradients, val_targets = _batch(val_gradients, val_targets, "validation")
     val_gradients = jnp.asarray(val_gradients)
@@ -189,7 +193,7 @@ def fit_early(train_gradients, dt, targets, val_gradients, val_targets, *,
         raise ValueError("Each validation flow needs a nonzero finite reference stress norm")
 
     history, validation = [], []
-    best_score = anchor = np.inf
+    best_score = patience_anchor = np.inf
     best_params = None
     stale = 0
     updates = _adam(args, max_epochs, learning_rate, seed, width)
@@ -202,19 +206,27 @@ def fit_early(train_gradients, dt, targets, val_gradients, val_targets, *,
         if finite and score < best_score:
             best_params, best_epoch, best_score = params, epoch, score
 
-        # Use a separate anchor so several small gains can reset patience.
-        meaningful = bool(finite and score < anchor and score <= anchor - min_delta)
+        # Keep every new minimum, but reset patience only after enough improvement.
+        meaningful = bool(finite and score < patience_anchor and score <= patience_anchor - min_delta)
         if meaningful:
-            anchor, stale = score, 0
+            patience_anchor = score
+            stale = 0
         elif epoch > min_epochs:
             stale += 1
-        validation.append(dict(epoch=epoch, val_pct=score if finite else None,
-                               finite=finite, meaningful=meaningful, stale_checks=stale))
+        validation.append({
+            "epoch": epoch, "val_pct": score if finite else None,
+            "finite": finite, "meaningful": meaningful, "stale_checks": stale,
+        })
         if stale >= patience:
             break
     if best_params is None:
         raise FloatingPointError("No finite validation checkpoint. Check the flows and RK substeps.")
-    return best_params, dict(best_epoch=best_epoch, best_val_pct=best_score, stopped_epoch=epoch,
-                             stop_reason="max_epochs" if epoch == max_epochs else "patience",
-                             validation=validation, objective=history,
-                             nonfinite_checks=sum(not row["finite"] for row in validation))
+    return best_params, {
+        "best_epoch": best_epoch,
+        "best_val_pct": best_score,
+        "stopped_epoch": epoch,
+        "stop_reason": "max_epochs" if epoch == max_epochs else "patience",
+        "validation": validation,
+        "objective": history,
+        "nonfinite_checks": sum(not row["finite"] for row in validation),
+    }

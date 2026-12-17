@@ -1,0 +1,343 @@
+% From the repository root, run python reproduce.py --pdf to generate the figures and compile.
+\documentclass[11pt,letterpaper]{article}
+\usepackage[letterpaper,hmargin=1.05in,top=1.00in,bottom=1.00in,footskip=30pt]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern,amsmath,amssymb,graphicx,booktabs,array}
+\usepackage[hidelinks]{hyperref}
+\newcommand{\reportauthors}{Fang Xu and Xinbo Li}
+\hypersetup{pdftitle={Predicting polymer stress from microscopic simulations},
+  pdfauthor={\reportauthors},
+  pdfsubject={ENM 5310 final project on viscoelastic constitutive equations}}
+\newcommand{\tr}{\operatorname{tr}}
+\newcommand{\E}{\mathbb E}
+\newcommand{\uc}[1]{\overset{\triangledown}{#1}}
+\newcommand{\T}{^{\mathsf T}}
+\setlength{\emergencystretch}{1.2em}
+\setlength{\textfloatsep}{11pt plus 2pt minus 2pt}
+\setlength{\floatsep}{12pt plus 2pt minus 2pt}
+\setlength{\intextsep}{10pt plus 2pt minus 2pt}
+\setlength{\abovecaptionskip}{6pt}
+\renewcommand{\topfraction}{.9}
+\renewcommand{\bottomfraction}{.75}
+\renewcommand{\textfraction}{.1}
+\renewcommand{\floatpagefraction}{.72}
+\clubpenalty=10000
+\widowpenalty=10000
+
+\makeatletter
+\renewcommand\section{\@startsection{section}{1}{\z@}
+  {-2.7ex plus -.6ex minus -.2ex}{1.45ex plus .2ex}{\normalfont\Large\bfseries}}
+\renewcommand\subsection{\@startsection{subsection}{2}{\z@}
+  {-2.2ex plus -.5ex minus -.2ex}{.95ex plus .2ex}{\normalfont\large\bfseries}}
+\long\def\@makecaption#1#2{%
+  \vskip\abovecaptionskip
+  {\small\noindent #1.\enspace #2\par}%
+  \vskip\belowcaptionskip}
+\makeatother
+
+\title{\vspace{-1.35em}\LARGE Predicting polymer stress from microscopic simulations}
+\author{\reportauthors\\[4pt]
+  \normalsize\itshape ENM 5310 Final Project}
+\date{}
+\begin{document}
+\maketitle
+\setlength{\abovedisplayskip}{7pt plus 2pt minus 2pt}
+\setlength{\belowdisplayskip}{7pt plus 2pt minus 2pt}
+\vspace{-2.2em}
+\begin{abstract}
+We tested how well a neural constitutive model predicts polymer stress in flows outside its training set. The network learns a correction to a simple stress equation. We trained the model on nine flow histories and compared its predictions with simulations of 16,384 polymer springs per flow. On 24 tests the mean error was 3.68\% for the neural model and 4.00\% for FENE-P, a standard model for polymer solutions. This difference depended on one test. At the highest extension rate, FENE-P predicted an almost constant stress while the simulated stress was still increasing. On the other 23 tests, FENE-P had the lower mean error. Both models predicted the delay between reversal of the flow and reversal of the shear stress.
+\end{abstract}
+
+\section{Introduction}
+When we reverse the flow of a polymer solution, the polymers continue to pull in the old direction for a short time. The molecules need time to change their orientation. In our tests we set the time of flow reversal. We want to predict how long it takes the shear stress to change sign.
+
+We can calculate the stress by following the motion of many polymers. Repeating this calculation at every point in a fluid is expensive. We therefore ask whether the current stress, together with the imposed flow, gives us enough information to predict how the stress will change.
+
+Our model starts from zero polymer stress. A feedforward network uses the current stress and the imposed deformation rate to correct the rate of change of stress. An ordinary differential equation (ODE) solver then gives the next stress. During a test, we supply only the flow history. The network uses its own predicted stress at each step. This is how the model remembers earlier motion.
+
+We study two basic flows (Fig.~\ref{fig:flows}). In simple shear we examine the shear stress $S_{xy}$, the tangential force along $x$ per unit area on a surface perpendicular to $y$. In planar extension we mainly examine the normal stress $S_{xx}$ along the stretching direction.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{flow_geometry.pdf}
+\caption{The arrows show the fluid velocity. In shear, the layers move past each other. In planar extension, the fluid stretches along $x$ and contracts along $y$.}
+\label{fig:flows}
+\end{figure}
+
+Earlier studies compared approximate spring models with simulations of individual springs~\cite{herrchen}. Other work used neural networks to learn part of a differential equation~\cite{rackauckas,lennon} or to describe the arrangement of the molecules with extra variables~\cite{lei}. We compare our neural model with three standard stress equations on the same flows.
+
+\section{From individual springs to polymer stress}
+\label{sec:models}
+\subsection{The FENE spring model}
+We represent a polymer by two beads connected by a spring of limited length. This is the finitely extensible nonlinear elastic (FENE) dumbbell model. The vector $q\in\mathbb R^3$ joins the beads. Using the Hookean relaxation time and thermal spring length as units, we write
+\begin{equation}
+  dq=\left(Kq-\tfrac12 f(q)q\right)dt+dW_t,\qquad
+  f(q)=\frac{1}{1-|q|^2/b},\qquad b=30 .
+\end{equation}
+The three terms describe the motion of the beads. The fluid moves them at different velocities. Their velocity difference is $Kq$, where $K_{ij}=\partial u_i/\partial x_j$. The spring pulls them together, more strongly as its length approaches $\sqrt b$. Brownian motion $W_t$ represents thermal fluctuations.
+
+We calculate the polymer stress $S$ by averaging the contributions of $P$ springs. The Kramers formula and its numerical estimate are
+\begin{equation}
+  S=\E[f(q)qq\T]-I,\qquad S^{\rm ref}=\frac1P\sum_{i=1}^P f(q_i)q_iq_i\T-I .
+\end{equation}
+Stress is in units of the polymer number density times $k_BT$. The identity matrix $I$ removes the equilibrium contribution. The mean stress at equilibrium is zero, although a finite sample fluctuates around zero.
+
+Each spring contributes $f(q)q_xq_y$ to $S_{xy}$. Its tilt determines the sign. A few long springs can contribute a large part of the stress because the force factor $f$ increases with length.
+
+FENE-P simplifies this calculation by using one force factor for all the springs~\cite{herrchen}. It follows the conformation tensor $M=\E[qq\T]$. The diagonal entries are the mean squared bead separations along each axis. The sign of $M_{xy}=\E[q_xq_y]$ tells us which way the springs tend to tilt. The stochastic product rule applied to Eq.~(1) gives
+\begin{equation}
+  \dot M=KM+MK\T-\E[f(q)qq\T]+I=KM+MK\T-S .
+\end{equation}
+For a linear spring, $f=1$ and $S=M-I$. Knowing $M$ is then enough to calculate $S$. For FENE springs we also need to know which springs are long and where they point.
+
+The Peterlin approximation (FENE-P) evaluates the force factor at the mean squared length $\tr M$. This allows us to follow one tensor in place of thousands of springs. It also removes information about the correlation between spring length and orientation.
+
+\subsection{Reference simulations}
+We repeated each flow five times. Each run started with 16,384 independent springs at equilibrium, with uniform directions and $|q|^2/b\sim\mathrm{Beta}(3/2,1+b/2)$. We took 1,536 steps from $t=0$ to $8$ with $h=1/192$. For each spring and step we drew a new $\xi\sim\mathcal N(0,I)$ and solved
+\[
+ q^*=q_n+hK(t_n+h/2)q_n+\sqrt{h}\,\xi,\qquad
+ q_{n+1}+\tfrac h2 f(q_{n+1})q_{n+1}=q^* .
+\]
+We chose the solution with length below $\sqrt b$. All four models used the same 49 equally spaced reference stresses in each run.
+
+For the fastest extension we repeated one run with half the time step and the same Brownian paths. The change was 0.16\% of the root-mean-square (RMS) reference stress, below the estimated sampling uncertainty of 0.98\%.
+
+\subsection{Three standard constitutive models}
+We prescribe the flow throughout the fluid. In shear, the velocity $u_x=g(t)y$ varies with height, but the shear rate $g(t)$ is the same everywhere. Starting from uniform equilibrium, the average stress depends only on time. Its material derivative $\partial_t S+\mathbf{u}\cdot\nabla S$ reduces to $dS/dt$. This is why we can use an ODE even at a reversal.
+
+If we specified only the plate motion, we would generally need to solve for the velocity field as well. The polymer stress enters the momentum equation through $\nabla\cdot S$.
+
+We write $D=(K+K\T)/2$ for the rate of deformation. All four models account for stretching and rotation through the upper-convected derivative
+\[
+  \uc{A}=\dot A-KA-AK\T .
+\]
+The upper-convected Maxwell (UCM) model follows from the linear spring. The modulus $G$ sets the stress scale and $\tau$ is the relaxation time. In the exponential Phan--Thien--Tanner (PTT) model the relaxation rate depends on the stress trace. FENE-P follows a normalized conformation tensor $C$. Its force factor $p$ increases as the springs stretch (Table~\ref{tab:models}).
+
+\begin{table}[htbp]
+\centering
+\small
+\setlength{\tabcolsep}{3pt}
+\renewcommand{\arraystretch}{1.32}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}llrrl@{}}
+\toprule
+Model & Evolution law & $G$ & $\tau$ & Extra coefficient\\
+\midrule
+UCM & $\uc{S}=2GD-S/\tau$ & 1.168 & 0.609 & ---\\
+PTT & $\uc{S}=2GD-e^{\epsilon\,\tr S/G} S/\tau$ & 1.161 & 0.800 & $\epsilon=0.0588$\\
+FENE-P & $\uc{C}=-(pC-I)/\tau$ & 1.049 & 0.806 & $L^2=17.887$\\
+& $p=(L^2-3)/(L^2-\tr C),\quad S=G(pC-I)$ & & &\\
+\bottomrule
+\end{tabular*}
+\caption{Mean coefficients from five fits to the nine training flows. We fitted $L^2$ for $C(0)=I$, so its value can differ from the microscopic parameter $b$.}
+\label{tab:models}
+\end{table}
+
+\subsection{What the neural network learns}
+We start with UCM and set $G=\tau=1$. The network learns only the correction $R_\theta$ to the stress rate. The solver starts from $S(0)=0$ and integrates
+\begin{equation}
+ \uc{S}=2D-S+R_\theta(S,D),\qquad
+ R_\theta=a_0 I+a_1 S+a_2 S^2+a_3 D+a_4(SD+DS).
+\end{equation}
+The five network outputs determine the coefficients $a_0,\ldots,a_4$. The inputs combine stress $S$ and deformation rate $D$ in a way that does not depend on the choice of axes.
+\[
+ v=(\tr S,\ \tr S^2,\ \tr S^3,\ \tr D^2,\ \tr(SD)).
+\]
+For example, $\tr(SD)=gS_{xy}$ in shear. When $g$ reverses, this input changes sign immediately. The stress rate can change at once while the stress stays continuous.
+
+The network $F_\theta$ has two hidden $\tanh$ layers of 32 units each and five linear outputs (1,413 parameters). We use $\operatorname{asinh}$ to reduce large input values. With $y=F_\theta(\operatorname{asinh}v)$, $z=F_\theta(0)$ and $u=\tr S^2+\tr D^2$, we set
+\[
+ (a_0,a_1,a_2,a_3,a_4)=\left(y_0\frac{u}{1+u},\ y_1-z_1,\ y_2,\ y_3-z_3,\ y_4\right).
+\]
+These choices preserve stress symmetry and the linear response of UCM for small deformations. If we rotate the axes, the stress tensor rotates in the same way.
+
+\section{Training and testing}
+\subsection{Training, validation and test flows}
+We used nine flows to fit the models, eight to choose the network and 24 to test the predictions. We kept all 49 samples from each flow together. No part of a test flow entered training or validation.
+
+The training set had three constant shear rates $g=0.5,1.5,3$ and four oscillating rates $g(t)=A\cos(\omega t)$ combining $A=1,3$ with $\omega=1,2$. In shear only $K_{xy}=g(t)$ is nonzero. We also trained on two planar extensions with $K=\operatorname{diag}(e,-e,0)$ at rates $e=0.25$ and $0.60$. The validation and test sets included five more types of flow (Table~\ref{tab:flows}).
+
+\begin{table}[htbp]
+\centering
+\small
+\setlength{\tabcolsep}{3pt}
+\renewcommand{\arraystretch}{1.09}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lll@{}}
+\toprule
+Flow and rate convention & Validation & Test values\\
+\midrule
+Startup shear, $g$ & 1.8 & 0.85,\ 2.25,\ 2.8\\
+Oscillation, $(A,\omega)$ & $(1.6,1.7)$ & $(1.25,0.75),\ (2.4,1.35),\ (2.8,2.4)$\\
+Planar extension, $e$ & 0.675 & 0.325,\ 0.525,\ 0.825\\
+Stop shear at $t=4$, initial $g$ & 1.75 & 0.9,\ 2.2,\ 2.75\\
+Reverse at $t=2,6$, initial $g$ & $-1.8$ & $1.05,\ 2.1,\ -2.65$\\
+Linear ramp from rest, final $g$ & 1.85 & 1.1,\ 2.25,\ 2.9\\
+Shear then stretch, initial $g$ & 1.6 & $0.95,\ -1.9,\ 2.45$\\
+Mixed rates, shear bound & 1.85 & 1.5,\ 2.0,\ 2.5\\
+\bottomrule
+\end{tabular*}
+\caption{We used one validation flow and three test flows of each type. Only the first three types appeared in the training data.}
+\label{tab:flows}
+\end{table}
+
+The ramp lasted eight time units. In the shear-to-extension test we switched to extension at $e=|g|/5$ at $t=4$. For mixed flows we chose random shear and extension rates for each of eight one-unit intervals, with $|e|\leq0.35$.
+
+\subsection{Fitting the models}
+We fitted each model to the whole stress history. Starting from equilibrium, we used fourth-order Runge--Kutta with two steps of length $1/12$ between observations. At a reversal we kept the predicted stress and changed the shear rate for the next step. For $n$ training flows we minimized
+\begin{equation}
+ \mathcal L=\frac{1}{48n}\sum_{m=1}^{n}\sum_{j=1}^{48}
+ \|\widehat S_{mj}-S^{\rm ref}_{mj}\|_F^2+\beta\|\theta\|_2^2 .
+\end{equation}
+The first term adds the squared errors in all nine stress entries at the 48 times after the start and divides by $48n$. We set $\beta=10^{-6}$ for the network and zero for the other models. We used JAX for gradients and Adam for fitting, with all training flows in each epoch and an initial learning rate of 0.003. For the standard models we refined the best of 60 Adam updates with L-BFGS-B on the logarithms of the positive parameters.
+
+We checked the code on 13 noise-free PTT flows generated with a separate solver (DOP853). With $G=\tau=1$ and $\epsilon=0.1$, the maximum relative integration error was $4.4\times10^{-6}$ and the fit gave $\epsilon=0.0999996$. A smaller network with eight units per layer had 7.76\% test error in stress and 14.24\% in the known correction $-(e^{0.1\,\tr S}-1)S$. A good stress prediction alone does not show that the network recovered the equation.
+
+\subsection{Error measure and network selection}
+For each flow $m$, we measured the error relative to the simulated stress over all 49 times and all tensor entries.
+\begin{equation}
+ E_m=100\sqrt{\frac{\sum_{j=0}^{48}\|\widehat S_{mj}-S^{\rm ref}_{mj}\|_F^2}
+ {\sum_{j=0}^{48}\|S^{\rm ref}_{mj}\|_F^2}}\,\% .
+\end{equation}
+Our main score gives the same weight to each of the 24 test flows. For the pooled score, we sum the numerators and denominators of Eq.~(6) separately over the flows before taking the ratio and square root. Large stresses then have more influence.
+
+We averaged the errors from two network fits with different initial weights in each dataset. We report the mean and sample standard deviation across the five datasets.
+
+We used early stopping and kept the weights with the smallest validation error (Fig.~\ref{fig:training}). With nine training flows, widths 8, 16 and 32 gave mean validation errors of 3.00\%, 2.92\% and 2.87\%. We chose 32 units before generating the test data.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{validation_expanded.pdf}
+\caption{(a) Lowest validation error reached so far, averaged over the fits. (b) With 32 units the mean error increased from 2.87\% at the best epoch of each fit to 3.38\% at the final epoch. Each thin line shows one fit.}
+\label{fig:training}
+\end{figure}
+
+\section{Results}
+\subsection{Effect of the highest extension rate}
+The neural model gave the lowest mean error, 3.68\% compared with 4.00\% for FENE-P (Table~\ref{tab:results}). FENE-P was more accurate in 13 of the 24 tests. The large improvement in one test, the fastest extension, explains why the neural model had a lower average error.
+\begin{table}[htbp]
+\centering
+\small
+\setlength{\tabcolsep}{3pt}
+\renewcommand{\arraystretch}{1.09}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrr@{}}
+\toprule
+Weighting & UCM & PTT & FENE-P & Neural ODE\\
+\midrule
+Equal per flow & $16.52\pm0.14$ & $7.10\pm0.27$ & $4.00\pm0.11$ & $\mathbf{3.68}\pm0.20$\\
+Pooled & $14.28\pm0.36$ & $15.27\pm0.40$ & $10.79\pm0.46$ & $\mathbf{4.92}\pm1.30$\\
+\bottomrule
+\end{tabular*}
+\caption{Stress errors (\%) on 24 test flows after training on nine flows. Each row shows the lowest mean error in bold.}
+\label{tab:results}
+\end{table}
+
+\newpage
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{extension_expanded.pdf}
+\caption{(a) Stress along the stretching direction at the highest rate. The circles show every other sample from the spring simulation. (b) Error in the full stress tensor at each test rate. The training rates were 0.25 and 0.60.}
+\label{fig:stretch}
+\end{figure}
+
+At the highest extension rate, $e=0.825$, the stress in the fitted FENE-P model became nearly constant too early (Fig.~\ref{fig:stretch}). From $t=6$ to $8$, the normal stress $S_{xx}$ increased by 1.18 in the microscopic simulation and by only 0.05 in FENE-P. As the mean stretch increased, the single restoring force factor in FENE-P became large enough to nearly balance the stretching by the flow.
+
+At $t=8$ the simulated stress was 12.98. FENE-P predicted 9.45 and the neural model predicted 13.25. The neural prediction was too high during the middle of the test, but it followed the later increase more closely. Over the whole test, the neural error was 7.62\% and the FENE-P error was 18.87\%. FENE-P was more accurate at both lower extension rates.
+
+We recalculated the mean error after removing one flow at a time. Only removing the fastest extension changed the ranking. On the remaining 23 flows the mean error was 3.36\% for FENE-P and 3.50\% for the neural model. Table~\ref{tab:results} includes all 24 flows. The fastest extension accounted for 31\% of the total squared reference stress and 94\% of the total squared error of FENE-P. This explains the larger difference between the pooled errors.
+
+\subsection{Shear cessation and reversal}
+Both FENE-P and the neural model predicted a delay between the change in flow direction and the change in sign of the shear stress. At the instant of reversal the springs were still tilted in the original direction. The new flow gradually changed their orientation.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{memory_expanded.pdf}
+\caption{The upper plots show the shear rate that we imposed. The lower plots compare the predicted shear stress with the simulation. The dotted lines mark the times when we stopped or reversed the shear.}
+\label{fig:shear}
+\end{figure}
+
+When we stopped the shear at $t=4$ in Fig.~\ref{fig:shear}(a), the simulated shear stress was still 1.82. It decreased to 0.34 at $t=5$ and then approached zero as the springs relaxed.
+
+In Fig.~\ref{fig:shear}(b) we reversed the shear rate from $-2.65$ to $+2.65$ at $t=2$. The simulated stress $S_{xy}$ was $-1.90$ at that time and was still negative ($-0.26$) one third of a time unit later. The first positive sample was at $t=2.5$. We saw a similar delay after the second reversal at $t=6$.
+
+We changed the shear rate everywhere at once. The delay here comes from the time the springs need to change their orientation. If we reversed a moving plate in a laboratory, the fluid velocity could also take time to reverse.
+
+For the double reversal in the figure, the neural error was 2.18\% and the FENE-P error was 3.82\%. FENE-P had the lower mean error for the three tests where shear stopped (Table~\ref{tab:groups}).
+
+\begin{table}[htbp]
+\centering
+\small
+\setlength{\tabcolsep}{3pt}
+\renewcommand{\arraystretch}{1.09}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrr@{}}
+\toprule
+Test family & UCM & PTT & FENE-P & Neural ODE\\
+\midrule
+Startup shear & 13.66 & 5.28 & \textbf{2.74} & 2.94\\
+Oscillatory shear & 13.21 & 7.31 & 4.12 & \textbf{3.59}\\
+Planar extension & 23.61 & 12.59 & 8.51 & \textbf{5.74}\\
+Shear cessation & 15.37 & 6.92 & \textbf{3.44} & 3.75\\
+Double reversal & 13.60 & 6.45 & 3.43 & \textbf{2.80}\\
+Shear ramp & 17.02 & 4.83 & \textbf{3.06} & 3.09\\
+Shear to extension & 17.59 & 6.31 & \textbf{3.31} & 4.03\\
+Mixed rates & 18.08 & 7.06 & \textbf{3.40} & 3.46\\
+\bottomrule
+\end{tabular*}
+\caption{Mean stress error (\%) for the three tests of each type. The lowest error in each row is in bold. Some differences are small compared with the variation between simulations.}
+\label{tab:groups}
+\end{table}
+
+\subsection{Fewer training flows and added noise}
+Reducing the training set from nine flows to five increased the mean neural error from 3.68\% to 6.56\% and the FENE-P error from 4.00\% to 5.69\% (Table~\ref{tab:noise}). With five flows, FENE-P was more accurate. Adding noise to all nine training flows had little effect on the mean error of either model.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{coverage_expanded.pdf}
+\caption{(a) Neural predictions for the fastest extension. The shaded areas show the range of ten fits and the circles show the mean simulated stress. (b) Neural error minus FENE-P error for each dataset. A negative value means that the neural model had the smaller error. Diamonds show the means.}
+\label{fig:data}
+\end{figure}
+
+\begin{table}[htbp]
+\centering
+\small
+\setlength{\tabcolsep}{3pt}
+\renewcommand{\arraystretch}{1.09}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrr@{}}
+\toprule
+Training histories & UCM & PTT & FENE-P & Neural ODE\\
+\midrule
+Nine & $16.52\pm0.14$ & $7.10\pm0.27$ & $4.00\pm0.11$ & $\mathbf{3.68}\pm0.20$\\
+Nine with noise & $16.56\pm0.12$ & $7.06\pm0.30$ & $4.02\pm0.11$ & $\mathbf{3.68}\pm0.27$\\
+Five & $20.91\pm0.30$ & $8.01\pm0.42$ & $\mathbf{5.69}\pm0.44$ & $6.56\pm0.22$\\
+\bottomrule
+\end{tabular*}
+\caption{Mean test error (\%) with equal weight for each flow. We kept the network width at 32 and used the same validation and test data in all three cases.}
+\label{tab:noise}
+\end{table}
+
+For the five training flows we kept two constant shear rates (0.5 and 3), two oscillations ($\omega=1$) and one extension rate (0.25). In the separate noise test we kept all nine flows. We added Gaussian noise to the six independent stress components and kept the tensor symmetric. The noise standard deviation was 5\% of the RMS value of these components in the training data.
+
+The largest change occurred at the highest extension rate (Fig.~\ref{fig:data}). With five training flows, the neural error in this test increased from 7.62\% to 37.11\%. The FENE-P error increased from 18.87\% to 23.54\%.
+
+The smaller training set included only one extension rate, 0.25, well below the test rate of 0.825. We also removed three shear flows. We therefore cannot separate the effect of having fewer examples from the effect of losing the higher extension rate. The network with 16 units gave a lower validation error on the smaller set. We kept 32 units to compare the same network size in all three cases.
+
+\subsection{Predictions beyond the simulated time}
+We could check accuracy only up to $t=8$, when the microscopic simulations ended. All 1,800 model predictions remained finite up to $t=24$, but some continued to grow. For example, at $e=0.825$ the mean UCM prediction for $S_{xx}$ increased from 15.91 at $t=8$ to 51.14 at $t=24$. In UCM, $\dot S_{xx}=2Ge+(2e-1/\tau)S_{xx}$. For four of the five fits to nine flows, $2e\tau>1$, so stretching was faster than relaxation.
+
+\section{Is the current stress tensor sufficient to represent deformation history?}
+Although the velocity gradient is prescribed in our simulations, the microscopic polymer configurations evolve according to the entire deformation history. Our neural constitutive model assumes that the current stress tensor contains all the information about this history required to predict future stresses. This assumption may fail when distinct deformation histories produce identical macroscopic stresses but different microscopic configurations. Under identical subsequent deformation, these configurations may evolve differently, whereas the neural model necessarily predicts the same response. We therefore investigate whether such differences are observable within the deformation protocols considered here.
+
+\section{Conclusions and future work}
+The current stress provided enough information for the neural model to predict the delay after shear reversal. The model also predicted the stress more accurately than FENE-P in the fastest extension. At both lower extension rates FENE-P was more accurate. Our results therefore depend on the range of flows used for training and testing.
+
+To check whether the model missed an effect of earlier deformation, we compared pairs of flows that reached similar stresses and then had the same constant velocity gradient for half a time unit. We found seven pairs in each of five datasets. In 30 of the 35 comparisons, the fluid was relaxing after shear stopped. Some comparisons used the same trajectories. In every pair, the difference in stress increments was smaller than our estimate of the sampling uncertainty. These results leave open whether additional memory would improve the predictions.
+
+A useful next experiment would be to prepare two samples with different sequences of shear and rest until their stresses nearly match. We would then stretch both samples at the same rate. A repeatable difference in their stress responses, larger than the uncertainty in the simulations, would give us a direct test of the effect of deformation history.
+
+For use in a flow solver, we could add one tensor to describe recent stretching and orientation~\cite{lei}. The solver would update this tensor along with the stress and let it relax when the flow stops. This would avoid storing the full deformation history at every point in the fluid. We would compare the two versions of the neural model using the same training data and measure their errors on new flows, their stability over repeated cycles and their computational cost per time step.
+\begin{thebibliography}{9}
+\small\raggedright\setlength{\itemsep}{2pt}\setlength{\parskip}{0pt}
+\bibitem{herrchen} M. Herrchen and H. C. \"Ottinger. \href{https://doi.org/10.1016/S0377-0257(96)01498-X}{A detailed comparison of various FENE dumbbell models}. \emph{J. Non-Newtonian Fluid Mech.} \textbf{68}, 17--42 (1997).
+\bibitem{rackauckas} C. Rackauckas et al. \href{https://arxiv.org/abs/2001.04385}{Universal differential equations for scientific machine learning}. arXiv:2001.04385 (2020).
+\bibitem{lennon} K. R. Lennon, G. H. McKinley and J. W. Swan. \href{https://doi.org/10.1073/pnas.2304669120}{Scientific machine learning for modeling and simulating complex fluids}. \emph{PNAS} \textbf{120}, e2304669120 (2023).
+\bibitem{lei} H. Lei, L. Wu and W. E. \href{https://doi.org/10.1103/PhysRevE.102.043309}{Machine-learning-based non-Newtonian fluid model with molecular fidelity}. \emph{Phys. Rev. E} \textbf{102}, 043309 (2020).
+\end{thebibliography}
+\end{document}

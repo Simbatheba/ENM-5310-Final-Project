@@ -6,8 +6,8 @@ from tempfile import TemporaryDirectory
 import unittest
 from zipfile import ZipFile
 
-from report.expanded_summary import load
-from report.tables import write_tables
+from analysis.expanded_summary import load
+from analysis.tables import write_tables
 from viscoelastic.expanded import make_study
 
 

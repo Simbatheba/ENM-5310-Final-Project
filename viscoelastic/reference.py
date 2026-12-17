@@ -4,8 +4,9 @@ from dataclasses import asdict
 from hashlib import sha256
 import json
 import os
+from operator import index
 from pathlib import Path
-import tempfile
+from tempfile import TemporaryDirectory
 
 import numpy as np
 from scipy.integrate import solve_ivp
@@ -33,9 +34,9 @@ def implicit_spring(trial, dt, b):
     scale = np.sqrt(offset**2 + (1 + h) / 3)
     depressed_constant = (2 - h) * offset - 2 * offset**3
     argument = depressed_constant / (2 * scale**3)
-    # Roundoff can put a real-root acos/asin argument slightly outside [-1,1].
+    # Clip roundoff before taking the inverse sine.
     x = offset + 2 * scale * np.sin(np.arcsin(np.clip(argument, -1, 1)) / 3)
-    # Polish the cubic near r=sqrt(b), where the stress is sensitive to radius.
+    # One Newton step improves the stress accuracy near full extension.
     gap = (1 - x) * (1 + x)
     residual = (x - y) * gap + h * x
     x -= residual / (gap + h - 2 * x * (x - y))
@@ -53,16 +54,18 @@ def spring_factor(q, b):
 
 
 def kramers_stress(q, b):
-    """Estimate E[q ⊗ F(q)] - I and its componentwise, cross-particle SE."""
+    """Mean spring stress and its sampling error for each tensor component."""
+    # For example, xy averages q_x * q_y / (1 - |q|²/b) over all springs.
     factor = spring_factor(q, b)
+    sqrt_count = np.sqrt(len(q))
     stress = np.empty((3, 3))
     standard_error = np.empty((3, 3))
     for i in range(3):
         for j in range(i, 3):
             samples = q[:, i] * q[:, j] * factor
-            stress[i, j] = stress[j, i] = samples.mean() - float(i == j)
-            standard_error[i, j] = standard_error[j, i] = samples.std(ddof=1) / np.sqrt(len(q))
-    return stress, standard_error
+            stress[i, j] = stress[j, i] = samples.mean()
+            standard_error[i, j] = standard_error[j, i] = samples.std(ddof=1) / sqrt_count
+    return stress - np.eye(3), standard_error
 
 
 def protocol_rng(protocol, seed, *stream):
@@ -73,7 +76,9 @@ def protocol_rng(protocol, seed, *stream):
 
 def fene_step(q, k, dt, increment, b):
     """Advance by one semi-implicit step given a prescribed Brownian increment."""
-    return implicit_spring(q + dt * (q @ k.T) + increment, dt, b)
+    # The flow and Brownian motion move the beads. The spring pulls them back.
+    trial = q + dt * (q @ k.T) + increment
+    return implicit_spring(trial, dt, b)
 
 
 def _fene(protocol, t, substeps, b, particles, seed):
@@ -95,16 +100,16 @@ def _fene(protocol, t, substeps, b, particles, seed):
 def _ptt(protocol, t, epsilon):
     """Integrate exponential PTT with SciPy's adaptive DOP853 reference solver."""
     stress = np.zeros((len(t), 3, 3))
-    # Restart at each jump so adaptive stages never sample both sides of it.
-    boundaries = []
+    # Restart the solver at each discontinuity.
+    boundaries = [0]
     for switch in switch_times(protocol):
         index = int(np.argmin(abs(t - switch)))
         if not np.isclose(t[index], switch, rtol=1e-13, atol=0.):
             raise ValueError(f"{protocol.name} needs a PTT observation at t={switch:g}.")
         boundaries.append(index)
-    segments = (0, *boundaries, len(t) - 1)
-    max_step = np.inf if protocol.kind != "oscillatory" else np.pi / (2 * protocol.frequency)
-    for start, stop in zip(segments[:-1], segments[1:]):
+    boundaries.append(len(t) - 1)
+    max_step = np.pi / (2 * protocol.frequency) if protocol.kind == "oscillatory" else np.inf
+    for start, stop in zip(boundaries[:-1], boundaries[1:]):
         constant_k = gradient(protocol, (t[start] + t[stop]) / 2)
 
         def rhs(time, state):
@@ -123,23 +128,19 @@ def _ptt(protocol, t, epsilon):
 
 def _settings(protocol, *, source="fene", b=30., epsilon=.1, particles=4096,
               steps=640, observations=81, seed=2026):
-    for value, label in ((steps, "steps"), (observations, "observations"),
-                         (seed, "seed"), (particles, "particles")):
-        if not isinstance(value, (int, np.integer)):
-            raise ValueError(f"{label} must be an integer.")
     if source not in ("fene", "ptt"):
         raise ValueError("source must be fene or ptt.")
-    if not np.isfinite(b) or b <= 0 or not np.isfinite(epsilon) or epsilon < 0:
+    if not (0 < b < np.inf and 0 <= epsilon < np.inf):
         raise ValueError("Require finite b > 0 and epsilon >= 0.")
-    if seed < 0 or particles < 2:
-        raise ValueError("Use a nonnegative seed and at least two particles to estimate a standard error.")
+    if particles < 2:
+        raise ValueError("At least two springs are needed to estimate sampling error.")
     if observations < 3 or observations % 2 == 0:
-        raise ValueError("Use an odd number of observations >= 3 to resolve the reversal.")
+        raise ValueError("Use an odd sample count so the grid includes the midpoint.")
     if steps < observations - 1 or steps % (observations - 1):
-        raise ValueError("steps must be a positive multiple of observations - 1.")
+        raise ValueError("There must be an equal number of steps between samples.")
     return dict(**asdict(protocol), source=source, b=float(b), epsilon=float(epsilon),
-                particles=int(particles), steps=int(steps), observations=int(observations),
-                seed=int(seed), reference_version=1)
+                particles=index(particles), steps=index(steps), observations=index(observations),
+                seed=index(seed), reference_version=1)
 
 
 def _generate(protocol, settings):
@@ -149,24 +150,20 @@ def _generate(protocol, settings):
         stress, se = _fene(protocol, t, substeps, settings["b"], settings["particles"], settings["seed"])
     else:
         stress, se = _ptt(protocol, t, settings["epsilon"])
+    mid = (t[:-1] + t[1:]) / 2
     return dict(**settings, settings_json=json.dumps(settings, sort_keys=True),
-                t=t, K=gradient(protocol, t), K_mid=gradient(protocol, (t[:-1] + t[1:]) / 2),
+                t=t, K=gradient(protocol, t), K_mid=gradient(protocol, mid),
                 stress=stress, stress_se=se)
 
 
 def generate_reference(protocol, **kwargs):
-    """Generate an in-memory trajectory. Independent particles are streamed in time.
-
-    Keyword settings: source ('fene' or 'ptt'), b, epsilon, particles, steps,
-    observations and seed. steps counts microscopic time steps; observations
-    includes both endpoints. The adaptive PTT solver uses its own time steps.
-    """
+    """Return the prescribed flow, reference stress and sampling error at each time."""
     return _generate(protocol, _settings(protocol, **kwargs))
 
 
 def _validate_existing(path, settings):
     with np.load(path, allow_pickle=False) as data:
-        if json.loads(str(data["settings_json"].item())) != settings:
+        if json.loads(data["settings_json"].item()) != settings:
             raise ValueError(f"Reference settings differ for {path}. Choose a separate output directory.")
         n = settings["observations"]
         for name, shape in (("t", (n,)), ("stress", (n, 3, 3)), ("stress_se", (n, 3, 3)),
@@ -177,7 +174,7 @@ def _validate_existing(path, settings):
 
 
 def save_reference(path, protocol, **kwargs):
-    """Atomically create or reuse the exact NPZ path, checking all generation settings."""
+    """Reuse a saved trajectory when the flow and simulation settings match."""
     path = Path(path)
     settings = _settings(protocol, **kwargs)
     if path.exists():
@@ -185,21 +182,15 @@ def save_reference(path, protocol, **kwargs):
         return path
     path.parent.mkdir(parents=True, exist_ok=True)
     result = _generate(protocol, settings)
-    # Publish a finished file without replacing a different job's output.
-    # Windows rename and POSIX link both fail when the target already exists.
-    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.",
-                                     suffix=".tmp", delete=False) as tmp:
-        temporary = Path(tmp.name)
-    try:
-        with temporary.open("wb") as out:
-            np.savez_compressed(out, **result)
+    # A job interrupted during the write should leave no partial data file.
+    with TemporaryDirectory(dir=path.parent) as folder:
+        temp = Path(folder) / "reference.npz"
+        np.savez_compressed(temp, **result)
         try:
             if os.name == "nt":
-                os.rename(temporary, path)
+                temp.rename(path)
             else:
-                os.link(temporary, path)
+                os.link(temp, path)
         except FileExistsError:
             _validate_existing(path, settings)
-    finally:
-        temporary.unlink(missing_ok=True)
     return path

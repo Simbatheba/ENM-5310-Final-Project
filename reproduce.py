@@ -8,10 +8,10 @@ import shutil
 import subprocess
 from zipfile import ZipFile
 
-from report.expanded_summary import load, summaries, table
-from report.final_figures import draw_figures
-from report.flow_geometry import draw_geometry
-from report.tables import write_tables
+from analysis.expanded_summary import load, summaries, table
+from analysis.final_figures import draw_figures
+from analysis.flow_geometry import draw_geometry
+from analysis.tables import write_tables
 
 
 ROOT = Path(__file__).resolve().parent
@@ -38,8 +38,8 @@ def main():
     parser.add_argument("--pdf", action="store_true", help="also compile the paper with pdfLaTeX")
     args = parser.parse_args()
     dst = args.out.resolve()
-    if dst == ROOT / "report":
-        parser.error("Use a separate output folder to keep the original report and figures.")
+    if dst in (ROOT / "report", ROOT / "latex"):
+        parser.error("Use a separate output folder, for example --out build.")
     original = args.archive.resolve() == ARCHIVE and args.ptt.resolve() == PTT
     if args.pdf and not original:
         parser.error("The text and LaTeX tables refer to the saved data. Omit --pdf for new runs.")
@@ -57,8 +57,8 @@ def main():
     print("Figures and tables written to", dst)
 
     if original:
-        print("Numerical checks against the report passed.")
-        shutil.copyfile(ROOT / "report/main.tex", dst / "main.tex")
+        print("All five tables agree with the report.")
+        shutil.copyfile(ROOT / "latex/main.tex", dst / "main.tex")
     if args.pdf:
         build_pdf(dst)
 

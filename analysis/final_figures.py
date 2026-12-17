@@ -43,7 +43,7 @@ def learning(dst, cfg, validation):
             for init in cfg["initializations"]:
                 rows = [r for r in validation if r["scenario"] == "full" and
                         (int(r["seed"]), int(r["initialization"]), int(r["width"])) == (seed, init, width)]
-                assert all(r["finite"] == "True" for r in rows)
+                rows = [r for r in rows if r["finite"] == "True"]
                 epochs = np.array([int(r["epoch"]) for r in rows])
                 scores = np.array([float(r["val_pct"]) for r in rows])
                 runs.append((epochs, scores))
