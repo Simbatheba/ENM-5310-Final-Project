@@ -111,8 +111,8 @@ tables with Python 3.11, NumPy and Matplotlib without running the simulations
 or training the models again. Leave the ZIP file closed.
 
 ```bash
-git clone https://github.com/Simbatheba/viscoelastic-fene.git
-cd viscoelastic-fene
+git clone https://github.com/Simbatheba/ENM-5310-Final-Project.git
+cd ENM-5310-Final-Project
 python -m venv .venv
 source .venv/bin/activate
 python -m pip install numpy==2.4.6 matplotlib==3.11.2
@@ -277,7 +277,7 @@ The reference simulations ended at time 8, so we checked accuracy only
 up to that time. To inspect completed jobs use
 `sacct -j JOB_ID --format=JobID,State,ExitCode,Elapsed` with the printed ID.
 
-The saved data come from [the code used for the original run](https://github.com/Simbatheba/viscoelastic-fene/tree/8b6559838ce8742b2f0f95b0caacd848a4466aa5/viscoelastic).
+The saved data come from [the code used for the original run](https://github.com/Simbatheba/ENM-5310-Final-Project/tree/8b6559838ce8742b2f0f95b0caacd848a4466aa5/viscoelastic).
 The source files have since been simplified. Use a fresh directory when
 changing code or settings, for example `RUN_DIR=runs/second bash submit_expanded.sh`.
 For an interrupted run with the same code and settings, use the same folder
