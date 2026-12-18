@@ -333,6 +333,11 @@ To check whether the model missed an effect of earlier deformation, we compared 
 A useful next experiment would be to prepare two samples with different sequences of shear and rest until their stresses nearly match. We would then stretch both samples at the same rate. A repeatable difference in their stress responses, larger than the uncertainty in the simulations, would give us a direct test of the effect of deformation history.
 
 For use in a flow solver, we could add one tensor to describe recent stretching and orientation~\cite{lei}. The solver would update this tensor along with the stress and let it relax when the flow stops. This would avoid storing the full deformation history at every point in the fluid. We would compare the two versions of the neural model using the same training data and measure their errors on new flows, their stability over repeated cycles and their computational cost per time step.
+
+\section*{Code and data availability}
+The source code, simulation results, and instructions for reproducing the figures and tables in this report are available at
+\href{https://github.com/Simbatheba/ENM-5310-Final-Project}{\texttt{github.com/Simbatheba/ENM-5310-Final-Project}}.
+
 \begin{thebibliography}{9}
 \small\raggedright\setlength{\itemsep}{2pt}\setlength{\parskip}{0pt}
 \bibitem{herrchen} M. Herrchen and H. C. \"Ottinger. \href{https://doi.org/10.1016/S0377-0257(96)01498-X}{A detailed comparison of various FENE dumbbell models}. \emph{J. Non-Newtonian Fluid Mech.} \textbf{68}, 17--42 (1997).
